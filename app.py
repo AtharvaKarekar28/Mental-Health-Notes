@@ -18,7 +18,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
-from src import config, pipeline, store
+from src import config, pipeline, plain, store
 from src.features import canonicalize_face, canonicalize_voice, session_features, utterance_timeline
 from src.live_page import live_log_section, live_session_page
 from src.recorder import session_recorder
@@ -95,13 +95,15 @@ if "nav_target" in st.session_state:  # set by buttons that jump to another page
     st.session_state["page"] = st.session_state.pop("nav_target")
 st.sidebar.markdown(f"Signed in as **{user['display_name']}**")
 page = st.sidebar.radio("Go to", PAGES, key="page")
-with st.sidebar.expander("Analysis settings"):
+with st.sidebar.expander("Analysis settings (advanced)"):
     fps = st.slider("Face frames per second", 2, 10, 5, help="Lower = faster on a CPU.")
     whisper_size = st.selectbox("Whisper model", ["tiny", "base", "small"], index=1)
     default_backend = "roberta"  # the lexicon backend is only a tiny fallback for tests
     sent_backend = st.selectbox("Sentiment backend", ["roberta", "lexicon"],
                                 index=["roberta", "lexicon"].index(default_backend),
                                 help="Must match the backend used to build the training features.")
+st.sidebar.toggle("Show technical details", key="show_tech",
+                  help="For researchers: facial action unit codes, z-scores and raw numbers.")
 if st.sidebar.button("Sign out"):
     for k in list(st.session_state.keys()):
         del st.session_state[k]
@@ -158,99 +160,125 @@ def add_session_page():
 
 # ================================================================ analysis views
 def render_analysis(frames, lld, utts, sent, errors, settings, sid):
+    tech = st.session_state.get("show_tech", False)
     for k, v in errors.items():
-        st.warning(f"{k.title()} step failed, shown without it. Details: {str(v)[:400]}")
+        st.warning(f"The {k} part of the analysis failed, so it's left out." + (f" Details: {str(v)[:400]}" if tech else ""))
     a_fps = settings.get("fps", 5)
     timeline = utterance_timeline(frames, lld, utts, sent)
     feats = session_features(frames, lld, utts, sent)
+
+    # ---- plain-language summary first
+    summary = plain.session_summary(timeline)
+    box = st.container(border=True)
+    box.markdown("#### Session summary")
+    box.markdown("\n".join(f"- {line}" for line in summary["overview"]))
+    if summary["moments"]:
+        box.markdown("**Moments you may want to revisit**")
+        for m in summary["moments"]:
+            box.markdown(f"- **{m['time']}**: {m['what']}. They said {m['said']}")
+    box.caption("Compared with this client's own average in this session, not with other people. "
+                "These are observations to explore, not conclusions.")
+
     au_choices = [f"AU{a:02d}_r" for a in config.AU_INTENSITY]
-    tab_t, tab_u, tab_m, tab_d = st.tabs(["Timeline", "Utterances", "Session signal", "Download"])
+    tabs = ["Over time", "What was said", "Download"] + (["Research model"] if tech else [])
+    tab_t, tab_u, tab_d, *rest = st.tabs(tabs)
 
     with tab_t:
-        aus = st.multiselect("Action units to plot", au_choices, default=["AU04_r", "AU12_r", "AU15_r"],
-                             format_func=lambda c: f"{c[:4]} · {config.AU_NAMES.get(int(c[2:4]), '')}",
+        aus = st.multiselect("Facial movements to show", au_choices, default=["AU04_r", "AU12_r", "AU15_r"],
+                             format_func=lambda c: plain.FACE_WORDS.get(int(c[2:4]), c) + (f"  [{c[:4]}]" if tech else ""),
                              key=f"aus_{sid}")
-        fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.06,
-                            subplot_titles=("Facial action units (intensity 0–5, 1 s smoothing)",
-                                            "Voice loudness", "Sentence sentiment (−1 negative … +1 positive)"))
+        fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.07,
+                            subplot_titles=("Facial movements (0 = none, 5 = very strong)",
+                                            "How loudly they spoke",
+                                            "Tone of their words (green = positive, red = negative)"))
         if frames is not None and len(frames):
             f = canonicalize_face(frames).sort_values("timestamp")
             for au in aus:
                 if au in f:
                     fig.add_trace(go.Scatter(x=f["timestamp"], y=f[au].rolling(max(int(a_fps), 1), min_periods=1).mean(),
-                                             mode="lines", name=f"{au[:4]} {config.AU_NAMES.get(int(au[2:4]), '')}"),
-                                  row=1, col=1)
+                                             mode="lines", name=plain.FACE_WORDS.get(int(au[2:4]), au)), row=1, col=1)
         if lld is not None and len(lld):
             v = canonicalize_voice(lld)
             if "loudness" in v:
                 fig.add_trace(go.Scatter(x=v["timestamp"], y=v["loudness"].rolling(50, min_periods=1).mean(),
-                                         mode="lines", name="loudness", line=dict(color="#888")), row=2, col=1)
+                                         mode="lines", name="Voice loudness", line=dict(color="#888")), row=2, col=1)
         if len(timeline) and "sentiment" in timeline:
             fig.add_trace(go.Bar(x=(timeline["start"] + timeline["end"]) / 2, y=timeline["sentiment"],
-                                 width=(timeline["end"] - timeline["start"]), name="sentiment",
+                                 width=(timeline["end"] - timeline["start"]), name="Tone of words",
                                  marker_color=np.where(timeline["sentiment"] < 0, "#C44E52", "#55A868"),
                                  hovertext=timeline["text"]), row=3, col=1)
         fig.update_layout(height=720, legend=dict(orientation="h", y=-0.08))
-        fig.update_yaxes(range=[0, 5], title_text="intensity", row=1, col=1)
-        fig.update_yaxes(rangemode="tozero", row=2, col=1)
-        fig.update_yaxes(range=[-1.05, 1.05], row=3, col=1)
-        fig.update_xaxes(title_text="seconds", row=3, col=1)
+        fig.update_yaxes(range=[0, 5], title_text="strength", row=1, col=1)
+        fig.update_yaxes(rangemode="tozero", title_text="loudness", row=2, col=1)
+        fig.update_yaxes(range=[-1.05, 1.05], title_text="tone", row=3, col=1)
+        fig.update_xaxes(title_text="time into the session (seconds)", row=3, col=1)
         st.plotly_chart(fig, width="stretch")
+        st.caption("Hover over the tone bars to see what was said.")
 
     with tab_u:
         if len(timeline):
-            st.caption("Columns ending in _z are relative to this person's own average in this session "
-                       "(0 = their typical level), which reduces mic and lighting effects.")
-            show = ["start", "end", "text"] + [c for c in ["sentiment", "AU12_r_z", "AU04_r_z", "AU15_r_z",
-                                                            "loudness_z", "pitch_z"] if c in timeline]
-            st.dataframe(timeline[show].round(2), width="stretch", hide_index=True)
+            st.caption("Each sentence compared with this client's usual level in this session.")
+            st.dataframe(plain.utterance_table(timeline), width="stretch", hide_index=True)
+            if tech:
+                st.caption("Technical view: _z columns are standard deviations from the client's session average.")
+                show = ["start", "end", "text"] + [c for c in ["sentiment", "AU12_r_z", "AU04_r_z", "AU15_r_z",
+                                                                "loudness_z", "pitch_z"] if c in timeline]
+                st.dataframe(timeline[show].round(2), width="stretch", hide_index=True)
         else:
-            st.write("No speech detected.")
-
-    with tab_m:
-        if bundle is None:
-            st.write("No trained model found. Run `python scripts/train.py --features ...` first.")
-        else:
-            if "synthetic" in str(bundle.get("source", "")).lower():
-                st.info("This model was trained on **synthetic placeholder data**, so the score is meaningless "
-                        "until you retrain on E-DAIC.")
-            cols = bundle["features"]
-            X = pd.DataFrame([feats]).reindex(columns=cols)
-            model = bundle["model"]
-            p = float(model.predict_proba(X)[0, 1])
-            c1, c2 = st.columns([1, 2])
-            c1.metric(f"Model signal for PHQ-8 ≥ {bundle['cutoff']}", f"{p:.0%}")
-            c1.caption("Research output from a small model. Not a diagnosis.")
-            n_missing = int(X.isna().all().sum())
-            if n_missing:
-                c1.caption(f"{n_missing} features were unavailable and filled with training medians.")
-            used = settings.get("sentiment_backend")
-            if bundle["sentiment_backend"] not in (used, "none", "unknown"):
-                c1.warning(f"Model trained with '{bundle['sentiment_backend']}' sentiment; this session used "
-                           f"'{used}'. Text features are not comparable.")
-            imp, scaler, lr = model[0], model[1], model[-1]
-            z = scaler.transform(imp.transform(X))[0]
-            contrib = pd.DataFrame({"feature": cols, "contribution": lr.coef_[0] * z, "value": X.iloc[0].values})
-            train = bundle["train_features"]
-            contrib["percentile_vs_training"] = [
-                (train[c] < v).mean() * 100 if pd.notna(v) else np.nan for c, v in zip(cols, contrib["value"])]
-            contrib = contrib.reindex(contrib["contribution"].abs().sort_values(ascending=False).index).head(10)
-            bar = go.Figure(go.Bar(x=contrib["contribution"], y=contrib["feature"], orientation="h",
-                                   marker_color=np.where(contrib["contribution"] > 0, "#C44E52", "#4C72B0")))
-            bar.update_layout(height=380, title="What pushed the signal up (red) or down (blue)",
-                              yaxis=dict(autorange="reversed"), margin=dict(l=10, r=10, t=40, b=10))
-            c2.plotly_chart(bar, width="stretch")
-            st.dataframe(contrib.round(3), width="stretch", hide_index=True)
+            st.write("No speech was detected.")
 
     with tab_d:
-        st.download_button("Session features (CSV)", pd.DataFrame([feats]).to_csv(index=False),
-                           file_name=f"session_{sid}_features.csv")
-        if len(timeline):
-            st.download_button("Utterance timeline (CSV)", timeline.to_csv(index=False),
-                               file_name=f"session_{sid}_timeline.csv")
-        if frames is not None:
-            st.download_button("Per-frame action units (CSV)", frames.to_csv(index=False),
-                               file_name=f"session_{sid}_aus.csv")
+        st.download_button("Summary table of what was said (CSV)", plain.utterance_table(timeline).to_csv(index=False),
+                           file_name=f"session_{sid}_sentences.csv")
+        if tech:
+            st.download_button("Session features (CSV)", pd.DataFrame([feats]).to_csv(index=False),
+                               file_name=f"session_{sid}_features.csv")
+            if len(timeline):
+                st.download_button("Utterance timeline with z-scores (CSV)", timeline.to_csv(index=False),
+                                   file_name=f"session_{sid}_timeline.csv")
+            if frames is not None:
+                st.download_button("Per-frame facial movements (CSV)", frames.to_csv(index=False),
+                                   file_name=f"session_{sid}_aus.csv")
+
+    if rest:
+        with rest[0]:
+            _research_model_tab(feats, settings)
+
+
+def _research_model_tab(feats, settings):
+    if bundle is None:
+        st.write("No trained model found. Run `python scripts/train.py --features ...` first.")
+        return
+    if "synthetic" in str(bundle.get("source", "")).lower():
+        st.info("This model was trained on **synthetic placeholder data**, so the score is meaningless "
+                "until you retrain on E-DAIC.")
+    cols = bundle["features"]
+    X = pd.DataFrame([feats]).reindex(columns=cols)
+    model = bundle["model"]
+    p = float(model.predict_proba(X)[0, 1])
+    c1, c2 = st.columns([1, 2])
+    c1.metric(f"Model signal for PHQ-8 ≥ {bundle['cutoff']}", f"{p:.0%}")
+    c1.caption("Research output from a small model. Not a diagnosis.")
+    n_missing = int(X.isna().all().sum())
+    if n_missing:
+        c1.caption(f"{n_missing} features were unavailable and filled with training medians.")
+    used = settings.get("sentiment_backend")
+    if bundle["sentiment_backend"] not in (used, "none", "unknown"):
+        c1.warning(f"Model trained with '{bundle['sentiment_backend']}' sentiment; this session used "
+                   f"'{used}'. Text features are not comparable.")
+    imp, scaler, lr = model[0], model[1], model[-1]
+    z = scaler.transform(imp.transform(X))[0]
+    contrib = pd.DataFrame({"feature": cols, "contribution": lr.coef_[0] * z, "value": X.iloc[0].values})
+    train = bundle["train_features"]
+    contrib["percentile_vs_training"] = [
+        (train[c] < v).mean() * 100 if pd.notna(v) else np.nan for c, v in zip(cols, contrib["value"])]
+    contrib = contrib.reindex(contrib["contribution"].abs().sort_values(ascending=False).index).head(10)
+    bar = go.Figure(go.Bar(x=contrib["contribution"], y=contrib["feature"], orientation="h",
+                           marker_color=np.where(contrib["contribution"] > 0, "#C44E52", "#4C72B0")))
+    bar.update_layout(height=380, title="What pushed the signal up (red) or down (blue)",
+                      yaxis=dict(autorange="reversed"), margin=dict(l=10, r=10, t=40, b=10))
+    c2.plotly_chart(bar, width="stretch")
+    st.dataframe(contrib.round(3), width="stretch", hide_index=True)
 
 
 # ================================================================ my sessions
@@ -304,12 +332,14 @@ def my_sessions_page():
         label = "Re-analyse with current settings" if analysed else "Analyse session"
         if st.button(label, type="secondary" if analysed else "primary", disabled=not s["video_path"]):
             with st.status("Analysing session… (first run downloads models, so it's slower)", expanded=True) as stt:
-                pipeline.analyze_video(Path(s["video_path"]), out_dir, fps, whisper_size, sent_backend, log=st.write)
+                pipeline.analyze_video(Path(s["video_path"]), out_dir, fps, whisper_size, sent_backend, log=st.write,
+                                       session_id=sid)
                 store.mark_analyzed(uid, sid, {"fps": fps, "whisper": whisper_size, "sentiment_backend": sent_backend})
                 stt.update(label="Analysis complete", state="complete", expanded=False)
             st.rerun()
         if analysed:
-            st.caption(f"Analysed {s['analyzed_at'].replace('T', ' ')} with {s['analysis_settings']}")
+            st.caption(f"Analysed {s['analyzed_at'][:16].replace('T', ' ')}"
+                       + (f" with {s['analysis_settings']}" if st.session_state.get("show_tech") else ""))
         with st.expander("Edit details"):
             with st.form(f"edit_{sid}"):
                 cc = st.text_input("Client code", s["client_code"])
@@ -327,7 +357,7 @@ def my_sessions_page():
                 st.rerun()
 
     live_log_section(uid, s)
-    results = pipeline.load_results(store.session_dir(sid))
+    results = pipeline.load_session_results(sid, store.session_dir(sid))
     if not s["video_path"]:
         return
     if results is None:

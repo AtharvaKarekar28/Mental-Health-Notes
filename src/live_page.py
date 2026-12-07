@@ -16,7 +16,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from . import extract, live, sentiment, store
+from . import extract, live, plain, sentiment, store
 from .recorder import session_recorder
 
 
@@ -82,8 +82,10 @@ def render_card(card: dict, turn: dict, uid: int, key: str, big: bool = True):
         if card.get("follow_ups"):
             box.markdown("**You could ask:**\n" + "\n".join(f"- {q}" for q in card["follow_ups"]))
     if card.get("evidence"):
-        box.caption("Signals: " + " · ".join(card["evidence"]))
-    meta = [f"wording: {live.PROVIDERS.get(card.get('provider'), 'AI') if src == 'llm' else src}"]
+        box.markdown("**What we noticed:**\n" + "\n".join(f"- {e}" for e in card["evidence"]))
+    if st.session_state.get("show_tech") and (card.get("details") or card.get("z")):
+        box.caption("Technical: " + " · ".join(card.get("details") or [f"{k} {v:+.1f} SD" for k, v in card["z"].items()]))
+    meta = [f"wording: {live.PROVIDERS.get(card.get('provider'), 'AI') if src == 'llm' else 'built-in'}"]
     if turn.get("analysis_seconds"):
         meta.append(f"ready in {turn['analysis_seconds']:.0f}s")
     if card.get("llm_error"):
@@ -218,24 +220,27 @@ def live_log_section(uid: int, s: dict):
     if s["source"] != "live":
         return
     turns = store.list_turns(uid, s["id"])
-    st.subheader("Live suggestions log")
+    st.subheader("Live session summary")
     if not turns:
         st.write("No answers were recorded in this live session.")
         return
+    st.markdown("\n".join(f"- {line}" for line in plain.live_summary(turns)))
     if not s["video_path"] and st.button("Build session video from answers"):
         out = combine_turn_videos([t["video_path"] for t in turns],
                                   Path(turns[0]["video_path"]).parent.parent / f"{s['id']}.mp4")
         store.set_session_video(uid, s["id"], str(out))
         st.rerun()
-    rows = [{"answer": t["idx"], "question": t["question"], "heard": t["features"].get("transcript", ""),
-             "suggestion": t["card"].get("label", ""), "observation": t["card"].get("observation", ""),
-             "follow_ups": " | ".join(t["card"].get("follow_ups", [])), "wording": t["card"].get("source", ""),
-             "feedback": t["feedback"] or "", "seconds_to_card": round(t["analysis_seconds"] or 0, 1)}
+    rows = [{"Answer": t["idx"], "Question asked": t["question"], "What the client said": t["features"].get("transcript", ""),
+             "Suggestion": t["card"].get("label", ""), "What we noticed": " · ".join(t["card"].get("evidence", [])),
+             "Observation": t["card"].get("observation", ""),
+             "Suggested follow-ups": " | ".join(t["card"].get("follow_ups", [])),
+             "Therapist rating": t["feedback"] or "", "Seconds to card": round(t["analysis_seconds"] or 0, 1)}
             for t in turns]
     df = pd.DataFrame(rows)
+    st.markdown("**Every answer and suggestion**")
     st.dataframe(df, width="stretch", hide_index=True)
-    rated = df[df["feedback"] != ""]
+    rated = df[df["Therapist rating"] != ""]
     if len(rated):
-        st.caption(f"Rated useful: {(rated['feedback'] == 'useful').mean():.0%} of {len(rated)} rated suggestions · "
-                   f"median time to card {df['seconds_to_card'].median():.0f}s")
+        st.caption(f"Rated useful: {(rated['Therapist rating'] == 'useful').mean():.0%} of {len(rated)} rated "
+                   f"suggestions · typical time to card {df['Seconds to card'].median():.0f}s")
     st.download_button("Download log (CSV)", df.to_csv(index=False), file_name=f"live_session_{s['id']}_log.csv")

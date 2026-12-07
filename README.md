@@ -139,6 +139,32 @@ The cloud copy of the app has **no terminal** and its disk **resets** on every r
   real work and evaluation data.
 - **Privacy:** set **Settings → Sharing → Only specific people can view this app** and invite teammates by email.
 
+## Database (SQLite)
+
+Everything the app stores lives in one SQLite file, `data/app.db` (git-ignored; never commit it):
+
+| Table | One row per… |
+|---|---|
+| `users` | therapist account (password stored only as a salted hash) |
+| `sessions` | recorded, uploaded or live session (client code, title, video path) |
+| `turns` | answer in a live session, with its suggestion card and the therapist's 👍/👎 |
+| `analysis_runs` | analysed session (settings used, any failed steps) |
+| `utterances` | sentence the client said (timing, text, tone of words) |
+| `face_frames` | analysed video frame (facial movements, gaze, head pose, expression) |
+| `voice_frames` | ~10 ms of audio (loudness, pitch, jitter, shimmer, …) |
+
+`python scripts/explore_db.py` prints the tables and row counts; `python scripts/explore_db.py turns`
+shows the first rows of a table. Videos stay as files under `data/videos/`; the database stores their paths.
+Sessions analysed before this update still open from their old CSV files.
+
+## Plain language for therapists
+
+Cards, the session summary and the tables describe changes in everyday words, e.g.
+"Smiled less than in earlier answers (a clear change)" or "Words were somewhat negative".
+Size words: *a small change* (1–1.5 SD), *a clear change* (1.5–2.5 SD), *a big change* (2.5+ SD).
+Codes (AU12), z-scores and the research model are hidden unless **Show technical details** is switched on
+in the sidebar (`src/plain.py` holds all the wording).
+
 ## 3. Train on E-DAIC (once access is approved)
 
 1. Upload the E-DAIC files into `data/edaic/` in the Codespace

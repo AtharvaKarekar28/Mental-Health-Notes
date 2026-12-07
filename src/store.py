@@ -18,9 +18,19 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
+import pandas as pd
+
+from . import config
+
 DATA = Path(os.environ.get("AFFECT_DATA_DIR", "data"))
 DB_PATH = DATA / "app.db"
 _ITER = 200_000
+
+# Columns kept from the analysis (fixed, so OpenFace- or LibreFace-style input lands in the same table)
+FACE_COLUMNS = (["frame_idx", "timestamp"] + [f"AU{a:02d}_r" for a in config.AU_INTENSITY]
+                + [f"AU{a:02d}_c" for a in config.AU_PRESENCE]
+                + ["gaze_yaw", "gaze_pitch", "head_pitch", "head_yaw", "head_roll", "facial_expression"])
+VOICE_COLUMNS = ["timestamp"] + list(config.VOICE_LLD.values())   # names that still match canonicalize_voice
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -57,6 +67,28 @@ CREATE TABLE IF NOT EXISTS turns (
     analysis_seconds REAL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS analysis_runs (       -- one row per analysed session
+    session_id INTEGER PRIMARY KEY REFERENCES sessions(id),
+    settings TEXT,                   -- JSON: fps, whisper model, sentiment backend
+    errors TEXT,                     -- JSON: steps that failed
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS utterances (          -- one row per spoken sentence
+    session_id INTEGER NOT NULL REFERENCES sessions(id),
+    idx INTEGER, start REAL, "end" REAL, text TEXT, sentiment REAL
+);
+CREATE INDEX IF NOT EXISTS ix_utt_session ON utterances(session_id);
+""" + f"""
+CREATE TABLE IF NOT EXISTS face_frames (         -- one row per analysed video frame (LibreFace)
+    session_id INTEGER NOT NULL REFERENCES sessions(id),
+    {", ".join(f'"{c}" {"TEXT" if c == "facial_expression" else "REAL"}' for c in FACE_COLUMNS)}
+);
+CREATE INDEX IF NOT EXISTS ix_face_session ON face_frames(session_id);
+CREATE TABLE IF NOT EXISTS voice_frames (        -- ~100 rows per second of audio (openSMILE eGeMAPS)
+    session_id INTEGER NOT NULL REFERENCES sessions(id),
+    {", ".join(f'"{c}" REAL' for c in VOICE_COLUMNS)}
+);
+CREATE INDEX IF NOT EXISTS ix_voice_session ON voice_frames(session_id);
 """
 
 
@@ -212,6 +244,8 @@ def delete_session(user_id: int, session_id: int) -> bool:
     shutil.rmtree(_turn_dir(user_id, session_id), ignore_errors=True)
     with _connect() as con:
         con.execute("DELETE FROM turns WHERE session_id=?", (session_id,))
+        for table in ("analysis_runs", "utterances", "face_frames", "voice_frames"):
+            con.execute(f"DELETE FROM {table} WHERE session_id=?", (session_id,))
         con.execute("DELETE FROM sessions WHERE id=? AND user_id=?", (session_id, user_id))
     return True
 
@@ -276,3 +310,56 @@ def list_turns(user_id: int, session_id: int) -> list[dict]:
 def set_session_video(user_id: int, session_id: int, video_path: str):
     with _connect() as con:
         con.execute("UPDATE sessions SET video_path=? WHERE id=? AND user_id=?", (video_path, session_id, user_id))
+
+
+# ---------------------------------------------------------------- analysis results (face / voice / words)
+def save_analysis(session_id: int, frames, lld, utts, sentiment, errors: dict, settings: dict):
+    """Replace this session's stored analysis with new results (all in app.db)."""
+    from .features import canonicalize_face, canonicalize_voice
+    with _connect() as con:
+        for table in ("analysis_runs", "utterances", "face_frames", "voice_frames"):
+            con.execute(f"DELETE FROM {table} WHERE session_id=?", (session_id,))
+        con.execute("INSERT INTO analysis_runs (session_id, settings, errors, created_at) VALUES (?,?,?,?)",
+                    (session_id, json.dumps(settings), json.dumps(errors), _now()))
+        if frames is not None and len(frames):
+            f = canonicalize_face(frames).rename(columns={"pitch": "head_pitch", "yaw": "head_yaw", "roll": "head_roll"})
+            f = f.reindex(columns=FACE_COLUMNS)
+            f.insert(0, "session_id", session_id)
+            f.to_sql("face_frames", con, if_exists="append", index=False)
+        if lld is not None and len(lld):
+            v = canonicalize_voice(lld).rename(columns={k: val for k, val in config.VOICE_LLD.items()})
+            v = v.reindex(columns=VOICE_COLUMNS)
+            v.insert(0, "session_id", session_id)
+            v.to_sql("voice_frames", con, if_exists="append", index=False, chunksize=5000)
+        if utts is not None and len(utts):
+            u = utts[["start", "end", "text"]].reset_index(drop=True).copy()
+            u.insert(0, "idx", range(1, len(u) + 1))
+            u["sentiment"] = list(sentiment) if sentiment is not None and len(sentiment) == len(u) else None
+            u.insert(0, "session_id", session_id)
+            u.to_sql("utterances", con, if_exists="append", index=False)
+
+
+def load_analysis(session_id: int):
+    """Returns (frames, lld, utts, sentiment, errors, settings) or None if this session was never analysed."""
+    with _connect() as con:
+        run = con.execute("SELECT * FROM analysis_runs WHERE session_id=?", (session_id,)).fetchone()
+        if run is None:
+            return None
+        q = lambda sql: pd.read_sql_query(sql, con, params=(session_id,)).drop(columns="session_id")  # noqa: E731
+        frames = q("SELECT * FROM face_frames WHERE session_id=? ORDER BY timestamp")
+        lld = q("SELECT * FROM voice_frames WHERE session_id=? ORDER BY timestamp")
+        utts = q('SELECT * FROM utterances WHERE session_id=? ORDER BY idx')
+    sent = None
+    if len(utts):
+        utts["text"] = utts["text"].fillna("").astype(str)
+        sent = utts["sentiment"].tolist() if utts["sentiment"].notna().all() else None
+    utts = utts.drop(columns=["idx", "sentiment"], errors="ignore")
+    return (frames if len(frames) else None, lld if len(lld) else None, utts, sent,
+            json.loads(run["errors"] or "{}"), json.loads(run["settings"] or "{}"))
+
+
+def table_counts() -> dict:
+    """Row counts per table (for the README / presentation)."""
+    with _connect() as con:
+        names = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+        return {n: con.execute(f'SELECT COUNT(*) FROM "{n}"').fetchone()[0] for n in names}

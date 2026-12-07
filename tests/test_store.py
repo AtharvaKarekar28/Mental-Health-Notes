@@ -72,3 +72,31 @@ def test_accounts_from_streamlit_secrets(store):
     store.sync_users_from_secrets({"atharva": {"name": "A.", "password_hash": store.secret_hash("new-pass-456")}})
     assert store.authenticate("atharva", "new-pass-456") and not store.authenticate("atharva", "cloud-pass-123")
     assert store.sync_users_from_secrets({"bad": {"password_hash": "plaintext"}}) == 0
+
+
+def test_analysis_saved_in_database(store):
+    from src import pipeline
+    uid = store.create_user("carol", "Carol", "password-c1")
+    sid = store.add_session(uid, "C-7", "Upload", "upload", b"vid", ".mp4", consent=True)
+    n = 30
+    frames = pd.DataFrame({"frame_idx": range(n), "frame_time_in_ms": np.arange(n) * 0.2, "pitch": 3.0,
+                           "au_12_intensity": np.linspace(0, 2, n), "au_12": 1, "au_4": 0, "gaze_yaw": 5.0,
+                           "facial_expression": "Neutral", "lm_mp_0_x": 0.4})
+    lld = pd.DataFrame({"timestamp": np.arange(500) / 100, "Loudness_sma3": 0.5,
+                        "F0semitoneFrom27.5Hz_sma3nz": 30.0, "jitterLocal_sma3nz": 0.01})
+    utts = pd.DataFrame({"start": [0.5, 3.0], "end": [2.5, 5.5], "text": ["I'm fine", "work is hard"]})
+    store.save_analysis(sid, frames, lld, utts, [0.6, -0.7], {}, {"fps": 5})
+    f, l, u, s, errors, settings = pipeline.load_session_results(sid, store.session_dir(sid))
+    assert len(f) == n and f["timestamp"].max() == pytest.approx(5.8) and f["AU12_r"].iloc[-1] == 2
+    assert f["head_pitch"].iloc[0] == 3.0 and "lm_mp_0_x" not in f        # landmarks not stored
+    from src.features import canonicalize_voice, session_features
+    assert {"loudness", "f0", "jitter"} <= set(canonicalize_voice(l).columns)  # reload still recognised
+    assert list(u["text"]) == ["I'm fine", "work is hard"] and s == [0.6, -0.7] and settings["fps"] == 5
+    assert "face_AU12_mean" in session_features(f, l, u, s)
+    store.save_analysis(sid, frames.head(5), None, utts, None, {"voice": "x"}, {"fps": 5})   # re-analyse replaces
+    f2, l2, _, s2, errors2, _ = store.load_analysis(sid)
+    assert len(f2) == 5 and l2 is None and s2 is None and errors2 == {"voice": "x"}
+    counts = store.table_counts()
+    assert counts["face_frames"] == 5 and counts["utterances"] == 2
+    store.delete_session(uid, sid)
+    assert store.load_analysis(sid) is None and store.table_counts()["face_frames"] == 0

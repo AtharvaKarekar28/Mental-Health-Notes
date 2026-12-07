@@ -18,6 +18,7 @@ import re
 import numpy as np
 import pandas as pd
 
+from . import plain
 from .features import _valid_face_frames, canonicalize_face, canonicalize_voice
 
 CALIBRATION_TURNS = 2   # first answers only build the baseline
@@ -105,8 +106,16 @@ def zscores(current: dict, history: list[dict]) -> dict:
 
 
 def _ev(z: dict, k: str) -> str:
-    arrow = "↑" if z[k] > 0 else "↓"
-    return f"{LABELS[k]} {arrow} {abs(z[k]):.1f}σ vs earlier answers"
+    """Plain-language evidence line, e.g. 'Smiled less than in earlier answers (a big change)'."""
+    return plain.change_sentence(k, z[k])
+
+
+def _details(z: dict, keys: list[str], sent: float | None = None) -> list[str]:
+    """The same evidence in technical form (shown only with 'Show technical details')."""
+    out = [plain.technical_line(k, z[k]) for k in keys if k in z]
+    if sent is not None:
+        out.append(f"mean sentence sentiment: {sent:+.2f} (−1 … +1)")
+    return out
 
 
 def _rules(f: dict, z: dict) -> list[dict]:
@@ -118,21 +127,24 @@ def _rules(f: dict, z: dict) -> list[dict]:
     if sent is not None and sent >= 0.3 and face_neg:
         found.append({"type": "mismatch", "label": "Possible mismatch",
                       "score": sent + sum(abs(g(k)) for k in face_neg),
-                      "observation": "Positive words, but facial signals moved in a less positive direction than usual.",
-                      "evidence": [f"word sentiment {sent:+.2f}"] + [_ev(z, k) for k in face_neg]})
+                      "observation": "The client's words were positive, but their face looked less positive than in earlier answers.",
+                      "evidence": [plain.tone_sentence(sent)] + [_ev(z, k) for k in face_neg],
+                      "details": _details(z, face_neg, sent)})
 
     if g("AU12") <= -Z and ((sent is not None and sent <= -0.2) or g("sent_mean") <= -Z):
         found.append({"type": "affect_drop", "label": "Possible shift in mood",
                       "score": abs(g("AU12")) + abs(min(g("sent_mean"), 0)) + (abs(sent) if sent else 0),
-                      "observation": "Less smiling than earlier and more negative wording on this topic.",
-                      "evidence": [_ev(z, "AU12")] + ([f"word sentiment {sent:+.2f}"] if sent is not None else [])})
+                      "observation": "The client smiled less than earlier and used more negative words on this topic.",
+                      "evidence": [_ev(z, "AU12")] + ([plain.tone_sentence(sent)] if sent is not None else []),
+                      "details": _details(z, ["AU12", "sent_mean"], sent)})
 
     tension_extra = [k for k in ("AU23_rate", "loudness") if g(k) >= Z]
     if g("AU04") >= Z and (tension_extra or (f.get("sent_min", 0) <= -0.5)):
         found.append({"type": "tension", "label": "Possible tension",
                       "score": g("AU04") + sum(g(k) for k in tension_extra),
-                      "observation": "More brow lowering than usual, with other signs of strain.",
-                      "evidence": [_ev(z, "AU04")] + [_ev(z, k) for k in tension_extra]})
+                      "observation": "The client frowned more than usual, with other signs of strain.",
+                      "evidence": [_ev(z, "AU04")] + [_ev(z, k) for k in tension_extra],
+                      "details": _details(z, ["AU04"] + tension_extra, f.get("sent_min"))})
 
     wd = [k for k, cond in (("words_per_sec", g("words_per_sec") <= -Z), ("n_words", g("n_words") <= -Z),
                             ("latency", g("latency") >= Z), ("gaze_away", g("gaze_away") >= Z),
@@ -140,14 +152,15 @@ def _rules(f: dict, z: dict) -> list[dict]:
     if len(wd) >= 2:
         found.append({"type": "withdrawal", "label": "Possible withdrawal",
                       "score": sum(abs(g(k)) for k in wd),
-                      "observation": "Shorter, slower or quieter answer than earlier, with less engagement.",
-                      "evidence": [_ev(z, k) for k in wd]})
+                      "observation": "The answer was shorter, slower or quieter than earlier ones; the client may be pulling back.",
+                      "evidence": [_ev(z, k) for k in wd], "details": _details(z, wd)})
 
     if g("AU12") >= Z and g("AU06") >= 0.5 and (sent or 0) >= 0.2:
         found.append({"type": "brightening", "label": "Brightening",
                       "score": g("AU12") + g("AU06") + (sent or 0),
-                      "observation": "More genuine smiling and more positive wording than earlier.",
-                      "evidence": [_ev(z, "AU12"), _ev(z, "AU06"), f"word sentiment {sent:+.2f}"]})
+                      "observation": "The client smiled more genuinely and used more positive words than earlier.",
+                      "evidence": [_ev(z, "AU12"), _ev(z, "AU06"), plain.tone_sentence(sent)],
+                      "details": _details(z, ["AU12", "AU06"], sent)})
     return sorted(found, key=lambda r: r["score"], reverse=True)
 
 
@@ -157,7 +170,8 @@ def assess(current: dict, history: list[dict]) -> dict:
         return {"status": "safety", "hits": hits, "z": {}, "flags": []}
     if len(history) < CALIBRATION_TURNS:
         return {"status": "calibrating", "z": {}, "flags": [],
-                "note": f"Building this client's baseline ({len(history) + 1}/{CALIBRATION_TURNS + 1} answers)."}
+                "note": f"Learning how this client usually looks and sounds (answer {len(history) + 1} of "
+                        f"{CALIBRATION_TURNS}). Suggestions based on changes start after that."}
     z = zscores(current, history)
     flags = _rules(current, z)
     return {"status": "flag" if flags else "none", "z": z, "flags": flags}
@@ -255,7 +269,7 @@ def _llm_prompt(question: str, current: dict, result: dict, recent: list[dict]) 
         top = result["flags"][0]
         signals = f"Detected: {top['label']}. Evidence: " + "; ".join(top["evidence"])
     elif result["status"] == "calibrating":
-        signals = "Still building this client's baseline; no comparison available yet."
+        signals = "Still learning this client's usual expressions; no comparison available yet."
     else:
         signals = "Nothing notably different from this client's earlier answers."
     earlier = "\n".join(f"- Q: {r.get('question') or '(not entered)'} | A: {r.get('transcript', '')[:200]}"
@@ -278,13 +292,14 @@ def _parse(text: str) -> dict | None:
 def suggest(question: str, current: dict, result: dict, recent: list[dict], use_llm: bool = True) -> dict:
     """Returns {label, observation, follow_ups, evidence, source}."""
     if result["status"] == "safety":
-        return dict(SAFETY_CARD, evidence=[f'matched: "{h}"' for h in result["hits"]])
+        return dict(SAFETY_CARD, evidence=[f'Phrase heard: “{h}”' for h in result["hits"]])
     top = result["flags"][0] if result["flags"] else None
     card = {"label": top["label"] if top else
-            ("Calibrating" if result["status"] == "calibrating" else "No notable change"),
-            "observation": top["observation"] if top else result.get("note", "Nothing stood out compared with earlier answers."),
+            ("Getting to know this client" if result["status"] == "calibrating" else "Nothing stood out"),
+            "observation": top["observation"] if top else result.get("note", "This answer looked and sounded like the client's earlier answers."),
             "follow_ups": TEMPLATES[top["type"] if top else "none"],
-            "evidence": top["evidence"] if top else [], "source": "template", "type": top["type"] if top else result["status"]}
+            "evidence": top["evidence"] if top else [], "details": top.get("details", []) if top else [],
+            "source": "template", "type": top["type"] if top else result["status"]}
     provider = llm_provider() if use_llm else None
     if provider:
         try:
