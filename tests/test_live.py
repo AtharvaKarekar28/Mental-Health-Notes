@@ -52,7 +52,8 @@ def test_safety_overrides_everything():
 
 
 def test_template_without_key(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
     r = live.assess(dict(BASE, AU12=0.2, sent_mean=-0.6), history())
     card = live.suggest("How is work?", dict(BASE), r, [])
     assert card["source"] == "template" and len(card["follow_ups"]) == 2
@@ -125,6 +126,7 @@ def _fake_genai(monkeypatch, reply_text=None, raise_exc=None):
 
 def test_gemini_provider(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("LLM_PROVIDER", raising=False)
     monkeypatch.setenv("GEMINI_API_KEY", "g-test")
     _fake_genai(monkeypatch, '{"observation": "Seemed flatter on this topic.", "follow_ups": ["What is that like?", "Say more?"]}')
@@ -148,3 +150,45 @@ def test_provider_choice(monkeypatch):
     assert live.llm_provider() == "gemini"          # forced
     monkeypatch.delenv("GEMINI_API_KEY")
     assert live.llm_provider() is None              # forced but no key -> templates
+
+
+def _fake_openai(monkeypatch, reply_text=None, reject_json_mode=False, raise_exc=None):
+    mod = types.ModuleType("openai")
+    calls = []
+
+    class Completions:
+        def create(self, **kw):
+            calls.append(kw)
+            assert kw["messages"][0]["role"] == "system" and "never state an emotion as fact" in kw["messages"][0]["content"]
+            if raise_exc:
+                raise raise_exc
+            if reject_json_mode and "response_format" in kw:
+                raise ValueError("Unsupported parameter: 'response_format'")
+            msg = types.SimpleNamespace(content=reply_text)
+            return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)])
+
+    class OpenAI:
+        def __init__(self, **kw):
+            self.chat = types.SimpleNamespace(completions=Completions())
+    mod.OpenAI = OpenAI
+    monkeypatch.setitem(sys.modules, "openai", mod)
+    return calls
+
+
+def test_openai_provider(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("GEMINI_API_KEY", "g-test")
+    _fake_genai(monkeypatch, "{}")
+    reply = '{"observation": "Seemed quieter here.", "follow_ups": ["What is on your mind?", "Want to go on?"]}'
+    calls = _fake_openai(monkeypatch, reply)
+    assert live.llm_provider() == "openai"           # OpenAI comes before Gemini
+    r = live.assess(dict(BASE, AU12=0.2, sent_mean=-0.6), history())
+    card = live.suggest("How is work?", dict(BASE), r, [])
+    assert card["source"] == "llm" and card["provider"] == "openai" and calls[0]["response_format"]["type"] == "json_object"
+    calls = _fake_openai(monkeypatch, reply, reject_json_mode=True)    # model without JSON mode -> retried plainly
+    assert live.suggest("q", dict(BASE), r, [])["source"] == "llm" and len(calls) == 2
+    _fake_openai(monkeypatch, raise_exc=RuntimeError("429 insufficient_quota"))
+    card = live.suggest("q", dict(BASE), r, [])
+    assert card["source"] == "template" and "insufficient_quota" in card["llm_error"]

@@ -215,15 +215,17 @@ Rules:
 Return ONLY JSON: {"observation": "...", "follow_ups": ["...", "..."]}"""
 
 
-PROVIDERS = {"claude": "Claude (Anthropic)", "gemini": "Gemini (Google)"}
+PROVIDERS = {"claude": "Claude (Anthropic)", "openai": "GPT (OpenAI)", "gemini": "Gemini (Google)"}
 
 
 def llm_provider() -> str | None:
-    """Which AI writes the suggestions. LLM_PROVIDER=claude|gemini forces one; otherwise the first
-    one with an API key and installed package is used (Claude, then Gemini)."""
+    """Which AI writes the suggestions. LLM_PROVIDER=claude|openai|gemini forces one; otherwise the first
+    one with an API key and installed package is used (Claude, then OpenAI, then Gemini)."""
     def ok(name):
         if name == "claude":
             key, mod = os.environ.get("ANTHROPIC_API_KEY"), "anthropic"
+        elif name == "openai":
+            key, mod = os.environ.get("OPENAI_API_KEY"), "openai"
         else:
             key, mod = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"), "google.genai"
         if not key:
@@ -236,7 +238,7 @@ def llm_provider() -> str | None:
     forced = os.environ.get("LLM_PROVIDER", "").strip().lower()
     if forced in PROVIDERS:
         return forced if ok(forced) else None
-    return next((p for p in ("claude", "gemini") if ok(p)), None)
+    return next((p for p in ("claude", "openai", "gemini") if ok(p)), None)
 
 
 def llm_available() -> bool:
@@ -249,6 +251,20 @@ def _call_claude(prompt: str) -> str:
     msg = client.messages.create(model=os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5"), max_tokens=300,
                                  system=SYSTEM_PROMPT, messages=[{"role": "user", "content": prompt}])
     return "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+
+
+def _call_openai(prompt: str) -> str:
+    from openai import OpenAI
+    client = OpenAI(timeout=20.0, max_retries=1)          # reads OPENAI_API_KEY
+    kwargs = dict(model=os.environ.get("OPENAI_MODEL", "gpt-5.4-mini"),
+                  messages=[{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}])
+    try:
+        resp = client.chat.completions.create(response_format={"type": "json_object"}, **kwargs)
+    except Exception as e:  # a model without JSON mode: retry plainly (our parser finds the JSON)
+        if "response_format" not in str(e):
+            raise
+        resp = client.chat.completions.create(**kwargs)
+    return resp.choices[0].message.content or ""
 
 
 def _call_gemini(prompt: str) -> str:
@@ -303,7 +319,7 @@ def suggest(question: str, current: dict, result: dict, recent: list[dict], use_
     provider = llm_provider() if use_llm else None
     if provider:
         try:
-            call = _call_claude if provider == "claude" else _call_gemini
+            call = {"claude": _call_claude, "openai": _call_openai, "gemini": _call_gemini}[provider]
             parsed = _parse(call(_llm_prompt(question, current, result, recent)))
             if parsed:
                 card.update(parsed, source="llm", provider=provider)

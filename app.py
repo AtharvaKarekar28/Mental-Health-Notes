@@ -37,7 +37,8 @@ def _load_cloud_secrets():
         secrets = dict(st.secrets)
     except Exception:
         return
-    for key in ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "LLM_PROVIDER", "GEMINI_MODEL", "ANTHROPIC_MODEL"):
+    for key in ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "LLM_PROVIDER",
+                "GEMINI_MODEL", "ANTHROPIC_MODEL", "OPENAI_MODEL"):
         if key in secrets and not os.environ.get(key):
             os.environ[key] = str(secrets[key])
     if "users" in secrets:

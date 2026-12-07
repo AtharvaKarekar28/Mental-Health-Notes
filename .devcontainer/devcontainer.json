@@ -7,6 +7,9 @@
   },
   "postCreateCommand": "bash .devcontainer/setup.sh",
   "secrets": {
+    "OPENAI_API_KEY": {
+      "description": "Optional. OpenAI API key used to word live-session suggestions."
+    },
     "GEMINI_API_KEY": {
       "description": "Optional. Gemini API key used to word live-session suggestions (free tier: test/role-play data only)."
     },

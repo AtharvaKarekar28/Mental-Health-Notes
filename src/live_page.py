@@ -151,7 +151,7 @@ def live_session_page(user: dict, fps: int, whisper_size: str, backend: str):
     provider = live.llm_provider()
     use_llm = top[1].toggle(f"AI wording ({live.PROVIDERS[provider].split()[0]})" if provider else "AI wording",
                             value=provider is not None, disabled=provider is None,
-                            help="Set GEMINI_API_KEY or ANTHROPIC_API_KEY (Codespaces secret) to enable. "
+                            help="Set OPENAI_API_KEY, GEMINI_API_KEY or ANTHROPIC_API_KEY (Codespaces secret) to enable. "
                                  "Without one, suggestions use built-in templates.")
     finish = top[2].button("Finish session", type="primary", width="stretch")
 

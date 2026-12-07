@@ -103,15 +103,16 @@ How a card is made (`src/live.py`):
 4. **Safety first:** crisis/self-harm language in the transcript replaces the card with a risk alert.
    Claude is never called for those answers.
 5. Wording: an AI writes a tentative observation and 2 open follow-up questions under strict rules
-   (no diagnosis, no emotion stated as fact). Gemini or Claude, whichever key is set (Claude first if
-   both; force one with `LLM_PROVIDER=gemini` or `claude`). Without a key, or if the call fails
+   (no diagnosis, no emotion stated as fact). Claude, OpenAI or Gemini, whichever key is set (in that
+   order if several; force one with `LLM_PROVIDER=claude|openai|gemini`). Without a key, or if the call fails
    (e.g. free-tier quota), built-in templates are used.
 
 **Turning on AI wording (Gemini):** get a key in Google AI Studio, then on GitHub:
 **Settings → Codespaces → Secrets → New secret** `GEMINI_API_KEY`, give this repo access, and restart
 the Codespace (quick test: `export GEMINI_API_KEY=...` before `streamlit run`). Default model alias
 `gemini-flash-latest`; change it with `GEMINI_MODEL`. For Claude use `ANTHROPIC_API_KEY` instead
-(model via `ANTHROPIC_MODEL`, default `claude-haiku-5-5`).
+(model via `ANTHROPIC_MODEL`, default `claude-haiku-5-5`), or `OPENAI_API_KEY` for OpenAI
+(model via `OPENAI_MODEL`, default `gpt-5.4-mini`; the key needs billing credit on platform.openai.com).
 
 > **Gemini free tier:** Google's terms say content sent to unpaid services may be used to improve
 > its products and read by human reviewers, and ask you not to send sensitive or personal
