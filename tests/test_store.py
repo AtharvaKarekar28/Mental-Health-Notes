@@ -59,3 +59,16 @@ def test_results_round_trip(tmp_path):
     assert len(f) == 10 and len(l) == 2 and u["text"][0] == "hello there"
     assert s == [0.4] and settings["fps"] == 5 and errors == {}
     assert pipeline.load_results(tmp_path / "never") is None
+
+
+def test_accounts_from_streamlit_secrets(store):
+    import tomllib
+    h = store.secret_hash("cloud-pass-123")
+    toml_text = f'GEMINI_API_KEY = "x"\n\n[users.atharva]\nname = "Atharva"\npassword_hash = "{h}"\n'
+    secrets = tomllib.loads(toml_text)
+    assert store.sync_users_from_secrets(secrets["users"]) == 1
+    assert store.authenticate("Atharva", "cloud-pass-123")["display_name"] == "Atharva"
+    assert store.authenticate("atharva", "wrong-pass-123") is None
+    store.sync_users_from_secrets({"atharva": {"name": "A.", "password_hash": store.secret_hash("new-pass-456")}})
+    assert store.authenticate("atharva", "new-pass-456") and not store.authenticate("atharva", "cloud-pass-123")
+    assert store.sync_users_from_secrets({"bad": {"password_hash": "plaintext"}}) == 0

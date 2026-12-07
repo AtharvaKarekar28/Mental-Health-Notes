@@ -3,6 +3,7 @@
   python scripts/manage_users.py add  --username drsmith --name "Dr. Smith"
   python scripts/manage_users.py reset --username drsmith
   python scripts/manage_users.py list
+  python scripts/manage_users.py secret --username drsmith --name "Dr. Smith"   # for Streamlit Cloud secrets
 """
 import argparse
 import getpass
@@ -22,7 +23,7 @@ def ask_password() -> str:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("action", choices=["add", "reset", "list"])
+    ap.add_argument("action", choices=["add", "reset", "list", "secret"])
     ap.add_argument("--username")
     ap.add_argument("--name", default="")
     a = ap.parse_args()
@@ -32,6 +33,11 @@ def main():
         return
     if not a.username:
         sys.exit("--username is required")
+    if a.action == "secret":
+        h = store.secret_hash(ask_password())
+        print("\nPaste this into the app's Secrets on Streamlit Community Cloud:\n")
+        print(f'[users.{a.username.strip().lower()}]\nname = "{a.name or a.username}"\npassword_hash = "{h}"\n')
+        return
     try:
         if a.action == "add":
             uid = store.create_user(a.username, a.name or a.username, ask_password())

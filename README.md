@@ -124,6 +124,21 @@ Speed: LibreFace runs as a background process that stays loaded, in parallel wit
 Whisper model is kept in memory. Expect roughly 5–20 s per answer on a 4-core Codespace; Whisper `tiny`
 in the sidebar is faster.
 
+## Streamlit Community Cloud
+
+The cloud copy of the app has **no terminal** and its disk **resets** on every restart/redeploy, so:
+
+- **Accounts:** in a Codespace run `python scripts/manage_users.py secret --username atharva --name "Atharva"`
+  and paste the printed block into the app's **Settings → Secrets** (share.streamlit.io → ⋮ next to the
+  app → Settings → Secrets). Only a password *hash* is stored, never the password.
+- **API key:** add `GEMINI_API_KEY = "..."` (or `ANTHROPIC_API_KEY`) as a top-level line in the same Secrets box.
+- **System packages:** `packages.txt` installs ffmpeg there.
+- **Limits:** no LibreFace on Cloud (its separate Python 3.11 environment can't be built there), so the face
+  step is skipped and voice + words still work. Memory is capped (~2.7 GB), so use Whisper `tiny`/`base`.
+- **Saved sessions and videos are lost when the app restarts.** Use Cloud for demos; use the Codespace for
+  real work and evaluation data.
+- **Privacy:** set **Settings → Sharing → Only specific people can view this app** and invite teammates by email.
+
 ## 3. Train on E-DAIC (once access is approved)
 
 1. Upload the E-DAIC files into `data/edaic/` in the Codespace

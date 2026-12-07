@@ -113,6 +113,38 @@ def authenticate(username: str, password: str) -> dict | None:
     return None
 
 
+def secret_hash(password: str) -> str:
+    """One-line hash for Streamlit Cloud secrets: pbkdf2_sha256$iterations$salt$hash (no plain passwords)."""
+    if len(password) < 8:
+        raise ValueError("Password must be at least 8 characters")
+    salt = os.urandom(16)
+    return f"pbkdf2_sha256${_ITER}${salt.hex()}${_hash(password, salt)}"
+
+
+def sync_users_from_secrets(users: dict) -> int:
+    """Create/update accounts listed in Streamlit secrets ([users.<username>] name=..., password_hash=...).
+    Lets the app work on Streamlit Community Cloud, where there's no terminal and the disk resets."""
+    n = 0
+    for username, info in (users or {}).items():
+        try:
+            algo, iters, salt, digest = str(info["password_hash"]).split("$")
+            if algo != "pbkdf2_sha256" or int(iters) != _ITER:
+                continue
+        except (KeyError, ValueError):
+            continue
+        uname = str(username).strip().lower()
+        name = str(info.get("name", uname))
+        with _connect() as con:
+            row = con.execute("SELECT id FROM users WHERE username=?", (uname,)).fetchone()
+            if row:
+                con.execute("UPDATE users SET display_name=?, pw_hash=?, salt=? WHERE id=?", (name, digest, salt, row["id"]))
+            else:
+                con.execute("INSERT INTO users (username, display_name, pw_hash, salt, created_at) VALUES (?,?,?,?,?)",
+                            (uname, name, digest, salt, _now()))
+        n += 1
+    return n
+
+
 def list_users() -> list[dict]:
     with _connect() as con:
         return [dict(r) for r in con.execute("SELECT id, username, display_name, created_at FROM users")]

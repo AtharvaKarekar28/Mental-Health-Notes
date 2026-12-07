@@ -6,6 +6,7 @@ and review measured facial, vocal and language signals for each saved session.
 Run:  streamlit run app.py
 Create accounts first:  python scripts/manage_users.py add --username drsmith --name "Dr. Smith"
 """
+import os
 import time
 from datetime import datetime
 from pathlib import Path
@@ -29,6 +30,23 @@ DISCLAIMER = ("Research prototype for a student project. Shows measured facial, 
               "It does **not** diagnose anything and must not be used for clinical decisions.")
 
 
+def _load_cloud_secrets():
+    """On Streamlit Community Cloud: accounts come from secrets ([users.*]) and API keys from root-level
+    secrets (GEMINI_API_KEY / ANTHROPIC_API_KEY). Locally, without a secrets file, nothing happens."""
+    try:
+        secrets = dict(st.secrets)
+    except Exception:
+        return
+    for key in ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "LLM_PROVIDER", "GEMINI_MODEL", "ANTHROPIC_MODEL"):
+        if key in secrets and not os.environ.get(key):
+            os.environ[key] = str(secrets[key])
+    if "users" in secrets:
+        store.sync_users_from_secrets({k: dict(v) for k, v in dict(secrets["users"]).items()})
+
+
+_load_cloud_secrets()
+
+
 @st.cache_resource
 def load_bundle():
     return joblib.load(MODEL_PATH) if MODEL_PATH.exists() else None
@@ -39,8 +57,10 @@ def login_page():
     st.title("Affect Signals")
     st.caption(DISCLAIMER)
     if not store.list_users():
-        st.warning("No accounts exist yet. In the Codespace terminal run:\n\n"
-                   "`python scripts/manage_users.py add --username yourname --name \"Your Name\"`")
+        st.warning("No accounts exist yet.\n\n"
+                   "- **Codespaces / local:** `python scripts/manage_users.py add --username yourname --name \"Your Name\"`\n"
+                   "- **Streamlit Community Cloud:** run `python scripts/manage_users.py secret --username yourname "
+                   "--name \"Your Name\"` in a Codespace and paste the output into the app's **Settings → Secrets**.")
     locked_until = st.session_state.get("locked_until", 0)
     with st.form("login"):
         st.subheader("Sign in")
