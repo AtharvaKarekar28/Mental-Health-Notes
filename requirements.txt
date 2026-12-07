@@ -1,0 +1,29 @@
+# CPU-only PyTorch (smaller and faster to install; Codespaces has no GPU)
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch
+torchvision
+
+# Feature extraction
+opensmile            # eGeMAPS voice features
+faster-whisper       # speech-to-text (CPU-friendly Whisper)
+transformers         # text sentiment model
+opencv-python-headless
+# libreface runs in its own environment: bash scripts/setup_face_env.sh
+
+# Data + modelling
+pandas
+numpy
+scikit-learn
+joblib
+matplotlib
+
+# AI wording for live-session suggestions (optional; needs GEMINI_API_KEY or ANTHROPIC_API_KEY)
+anthropic
+google-genai
+
+# App
+streamlit>=1.50
+plotly
+
+# Tests
+pytest

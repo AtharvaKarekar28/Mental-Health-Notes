@@ -1,0 +1,26 @@
+{
+  "name": "mh-affect-signals",
+  "image": "mcr.microsoft.com/devcontainers/python:1-3.11-bookworm",
+  "hostRequirements": {
+    "cpus": 4,
+    "memory": "8gb"
+  },
+  "postCreateCommand": "bash .devcontainer/setup.sh",
+  "secrets": {
+    "GEMINI_API_KEY": {
+      "description": "Optional. Gemini API key used to word live-session suggestions (free tier: test/role-play data only)."
+    },
+    "ANTHROPIC_API_KEY": {
+      "description": "Optional. Claude API key used to word live-session suggestions. Without a key the app uses templates."
+    }
+  },
+  "forwardPorts": [8501],
+  "portsAttributes": {
+    "8501": { "label": "Streamlit app", "onAutoForward": "openBrowser" }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": ["ms-python.python", "ms-toolsai.jupyter"]
+    }
+  }
+}

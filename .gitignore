@@ -1,0 +1,21 @@
+# E-DAIC is licensed data: never commit it (or anything derived from it) to GitHub
+data/*
+!data/.gitkeep
+models/*
+!models/.gitkeep
+results/*
+!results/.gitkeep
+
+# Local working files
+uploads/
+tmp/
+weights_libreface/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+*.mp4
+*.mov
+*.webm
+*.wav
+.venv-face/

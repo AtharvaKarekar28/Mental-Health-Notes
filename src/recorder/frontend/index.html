@@ -1,0 +1,211 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root { --fg:#31333F; --muted:#6b6f7b; --border:#d6d6d9; --bg:#ffffff; --accent:#ff4b4b; --ok:#21a366; }
+  body.dark { --fg:#fafafa; --muted:#a3a8b8; --border:#3d4048; --bg:#0e1117; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Source Sans Pro", system-ui, sans-serif; color:var(--fg); background:transparent; }
+  .wrap { border:1px solid var(--border); border-radius:10px; padding:12px; }
+  .stage { position:relative; background:#000; border-radius:8px; overflow:hidden; aspect-ratio:16/9; }
+  video { width:100%; height:100%; object-fit:contain; display:block; }
+  #live { transform: scaleX(-1); }            /* mirror the live preview like a selfie camera */
+  .badge { position:absolute; top:10px; left:10px; background:rgba(0,0,0,.6); color:#fff; padding:4px 10px;
+           border-radius:999px; font-size:14px; display:none; align-items:center; gap:6px; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--accent); animation:blink 1s infinite; }
+  @keyframes blink { 50% { opacity:.25; } }
+  .placeholder { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+                 color:#bbb; font-size:15px; text-align:center; padding:20px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; align-items:center; }
+  button { font:inherit; font-size:15px; padding:7px 14px; border-radius:8px; border:1px solid var(--border);
+           background:var(--bg); color:var(--fg); cursor:pointer; }
+  button:hover:not(:disabled) { border-color:var(--accent); color:var(--accent); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.primary:hover:not(:disabled) { color:#fff; filter:brightness(.95); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .status { font-size:14px; color:var(--muted); margin-top:8px; min-height:20px; }
+  .status.ok { color:var(--ok); } .status.err { color:var(--accent); }
+  select { font:inherit; font-size:14px; padding:6px; border-radius:8px; border:1px solid var(--border);
+           background:var(--bg); color:var(--fg); max-width:260px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="stage">
+    <video id="live" autoplay muted playsinline></video>
+    <video id="playback" controls playsinline style="display:none"></video>
+    <div class="placeholder" id="placeholder">Camera is off. Click <b>&nbsp;Start camera&nbsp;</b> and allow camera + microphone access.</div>
+    <div class="badge" id="badge"><span class="dot"></span><span id="timer">0:00</span></div>
+  </div>
+  <div class="row">
+    <button id="btnCam">Start camera</button>
+    <button id="btnRec" class="primary" disabled>● Record</button>
+    <button id="btnStop" disabled>■ Stop</button>
+    <button id="btnRetake" disabled>Retake</button>
+    <button id="btnUse" class="primary" disabled>Use this recording</button>
+    <button id="btnEnd" style="display:none">Stop camera</button>
+    <select id="camSelect" style="display:none" title="Camera"></select>
+  </div>
+  <div class="status" id="status"></div>
+</div>
+
+<script>
+// ---- Minimal Streamlit component protocol (no npm / build step needed) ----
+const send = (type, data) => window.parent.postMessage(Object.assign({isStreamlitMessage: true, type}, data), "*");
+const setHeight = () => send("streamlit:setFrameHeight", {height: document.body.scrollHeight + 4});
+const setValue = (value) => send("streamlit:setComponentValue", {value, dataType: "json"});
+let args = {max_seconds: 600, video_bits_per_second: 800000};
+window.addEventListener("message", (ev) => {
+  if (ev.data && ev.data.type === "streamlit:render") {
+    args = Object.assign(args, ev.data.args || {});
+    const theme = ev.data.theme;
+    if (theme && theme.base === "dark") document.body.classList.add("dark");
+    applyMode();
+    setHeight();
+  }
+});
+send("streamlit:componentReady", {apiVersion: 1});
+new ResizeObserver(setHeight).observe(document.body);
+
+// ---- Recorder ----
+const $ = (id) => document.getElementById(id);
+const live = $("live"), playback = $("playback"), statusEl = $("status");
+let stream = null, recorder = null, chunks = [], blob = null, mime = "", t0 = 0, tick = null, seconds = 0;
+let turnCount = 0, modeApplied = false;
+const isTurn = () => args.mode === "turn";
+
+// "turn" mode (live sessions): camera stays on, each answer is sent as soon as "Answer done" is clicked.
+function applyMode() {
+  if (modeApplied || !isTurn()) return;
+  modeApplied = true;
+  $("btnRec").textContent = "● Client answering";
+  $("btnStop").textContent = "■ Answer done";
+  $("btnRetake").style.display = "none";
+  $("btnUse").style.display = "none";
+  $("btnEnd").style.display = "inline-block";
+}
+
+function status(msg, cls = "") { statusEl.textContent = msg; statusEl.className = "status " + cls; }
+function fmt(s) { return Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0"); }
+function buttons(state) {
+  $("btnCam").disabled = state === "recording";
+  $("btnRec").disabled = state !== "ready";
+  $("btnStop").disabled = state !== "recording";
+  $("btnRetake").disabled = state !== "recorded";
+  $("btnUse").disabled = state !== "recorded";
+}
+function pickMime() {
+  const options = ["video/webm;codecs=vp8,opus", "video/webm;codecs=vp9,opus", "video/webm", "video/mp4"];
+  return options.find((m) => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || "";
+}
+
+async function startCamera(deviceId) {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    status("This browser can't access the camera here (the page must be opened over https). Use the Upload tab instead.", "err");
+    return;
+  }
+  stopStream();
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: Object.assign({width: {ideal: 1280}, height: {ideal: 720}}, deviceId ? {deviceId: {exact: deviceId}} : {}),
+      audio: {echoCancellation: true, noiseSuppression: false, autoGainControl: false}, // keep the voice natural for analysis
+    });
+  } catch (e) {
+    status("Camera/microphone blocked: " + e.message + ". Allow access in the browser's address bar, then try again.", "err");
+    return;
+  }
+  live.srcObject = stream; live.style.display = "block"; playback.style.display = "none";
+  $("placeholder").style.display = "none";
+  await listCameras();
+  buttons("ready");
+  status("Camera ready. Check the face is well lit and centred, then press Record.");
+}
+
+async function listCameras() {
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+  const sel = $("camSelect");
+  if (devs.length < 2) { sel.style.display = "none"; return; }
+  const current = stream && stream.getVideoTracks()[0] && stream.getVideoTracks()[0].getSettings().deviceId;
+  sel.replaceChildren(...devs.map((d, i) => {
+    const o = document.createElement("option");
+    o.value = d.deviceId; o.textContent = d.label || "Camera " + (i + 1); o.selected = d.deviceId === current;
+    return o;
+  }));
+  sel.style.display = "inline-block";
+}
+
+function stopStream() { if (stream) stream.getTracks().forEach((t) => t.stop()); stream = null; }
+
+function startRecording() {
+  mime = pickMime();
+  chunks = []; blob = null;
+  try {
+    recorder = new MediaRecorder(stream, Object.assign({videoBitsPerSecond: args.video_bits_per_second}, mime ? {mimeType: mime} : {}));
+  } catch (e) { status("Recording not supported in this browser: " + e.message, "err"); return; }
+  recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  recorder.onstop = onStopped;
+  recorder.start(1000);
+  t0 = Date.now(); seconds = 0;
+  $("badge").style.display = "flex";
+  tick = setInterval(() => {
+    seconds = (Date.now() - t0) / 1000;
+    $("timer").textContent = fmt(seconds) + " / " + fmt(args.max_seconds);
+    if (seconds >= args.max_seconds) stopRecording();
+  }, 250);
+  buttons("recording");
+  status("Recording…");
+}
+
+function stopRecording() { if (recorder && recorder.state !== "inactive") recorder.stop(); clearInterval(tick); }
+
+function onStopped() {
+  $("badge").style.display = "none";
+  seconds = (Date.now() - t0) / 1000;
+  blob = new Blob(chunks, {type: (recorder.mimeType || mime || "video/webm").split(";")[0]});
+  if (isTurn()) {           // keep the camera running and send this answer straight away
+    turnCount += 1;
+    buttons("ready");
+    useRecording(`Answer ${turnCount} sent (${fmt(seconds)}). Suggestion appears below in a few seconds. Ask the next question, then click "Client answering".`);
+    return;
+  }
+  stopStream();
+  live.srcObject = null; live.style.display = "none";
+  playback.src = URL.createObjectURL(blob); playback.style.display = "block";
+  buttons("recorded");
+  status(`Recorded ${fmt(seconds)} (${(blob.size / 1e6).toFixed(1)} MB). Play it back, then click "Use this recording" or "Retake".`);
+}
+
+function useRecording(doneMsg) {
+  if (!blob) return;
+  $("btnUse").disabled = true; $("btnRetake").disabled = true;
+  status("Sending recording to the app…");
+  const reader = new FileReader();
+  reader.onload = () => {
+    const b64 = String(reader.result).split(",")[1];
+    setValue({id: String(Date.now()), data: b64, mime: blob.type, seconds: Math.round(seconds), size: blob.size, turn: turnCount});
+    status(typeof doneMsg === "string" ? doneMsg : "Recording attached ✓  Fill in the session details below and click Save session.", "ok");
+    $("btnRetake").disabled = false;
+  };
+  reader.onerror = () => status("Could not read the recording: " + reader.error, "err");
+  reader.readAsDataURL(blob);
+}
+
+$("btnCam").onclick = () => startCamera();
+$("camSelect").onchange = (e) => startCamera(e.target.value);
+$("btnRec").onclick = startRecording;
+$("btnStop").onclick = stopRecording;
+$("btnRetake").onclick = () => { playback.removeAttribute("src"); playback.style.display = "none"; blob = null; setValue(null); startCamera(); };
+$("btnUse").onclick = () => useRecording();
+$("btnEnd").onclick = () => {
+  if (recorder && recorder.state !== "inactive") {   // discard an unfinished answer
+    recorder.onstop = null; recorder.stop(); clearInterval(tick); $("badge").style.display = "none";
+  }
+  stopStream(); live.srcObject = null;
+  $("placeholder").style.display = "flex"; buttons("off");
+  status("Camera off.");
+};
+buttons("off");
+</script>
+</body>
+</html>

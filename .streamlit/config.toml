@@ -1,0 +1,7 @@
+[server]
+# Recordings come back from the browser as one message; allow up to ~10 min of video
+maxMessageSize = 300
+maxUploadSize = 1024
+
+[browser]
+gatherUsageStats = false
